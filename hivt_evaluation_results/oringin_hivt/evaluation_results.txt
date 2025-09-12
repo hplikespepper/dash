@@ -1,0 +1,23 @@
+============================================================
+DASH-HiVT Evaluation Results
+============================================================
+
+📊 Standard Metrics:
+  minADE: 0.7148 ± 0.6847
+  minFDE: 1.1230 ± 1.5360
+  MR: 0.1197
+
+🛡️ Robustness Analysis:
+  Noise Level 0.05:
+    minADE: 0.7886
+    minFDE: 1.2522
+  Noise Level 0.1:
+    minADE: 0.8675
+    minFDE: 1.3879
+  Noise Level 0.2:
+    minADE: 1.0391
+    minFDE: 1.6929
+  Noise Level 0.3:
+    minADE: 1.1898
+    minFDE: 1.9662
+============================================================

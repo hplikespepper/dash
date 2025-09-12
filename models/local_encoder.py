@@ -333,15 +333,41 @@ class TemporalEncoder(nn.Module):
         nn.init.normal_(self.pos_embed, mean=0., std=.02)
         self.apply(init_weights)
 
+    # def forward(self,
+    #             x: torch.Tensor,
+    #             padding_mask: torch.Tensor) -> torch.Tensor:
+    #     x = torch.where(padding_mask.t().unsqueeze(-1), self.padding_token, x)
+    #     expand_cls_token = self.cls_token.expand(-1, x.shape[1], -1)
+    #     x = torch.cat((x, expand_cls_token), dim=0)
+    #     x = x + self.pos_embed
+    #     out = self.transformer_encoder(src=x, mask=self.attn_mask, src_key_padding_mask=None)
+    #     return out[-1]  # [N, D]
+
+    # 修改版本，使其不再假设输入序列的长度永远是20
     def forward(self,
                 x: torch.Tensor,
                 padding_mask: torch.Tensor) -> torch.Tensor:
-        x = torch.where(padding_mask.t().unsqueeze(-1), self.padding_token, x)
+        # --- 修改开始 ---
+
+        # 1. 从输入x动态获取当前序列的长度
+        #    对于完整轨迹，seq_len为20；对于子轨迹，seq_len为10
+        seq_len = x.shape[0]
+
+        # 2. 对 padding_token 进行切片以匹配输入长度
+        current_padding_token = self.padding_token[:seq_len]
+        x = torch.where(padding_mask.t().unsqueeze(-1), current_padding_token, x)
+        
         expand_cls_token = self.cls_token.expand(-1, x.shape[1], -1)
         x = torch.cat((x, expand_cls_token), dim=0)
-        x = x + self.pos_embed
-        out = self.transformer_encoder(src=x, mask=self.attn_mask, src_key_padding_mask=None)
-        return out[-1]  # [N, D]
+
+        # 3. 对位置编码 (pos_embed) 进行切片 (序列长度 + 1个cls_token)
+        current_pos_embed = self.pos_embed[:seq_len + 1]
+        x = x + current_pos_embed
+        
+        # 4. 对注意力掩码 (attn_mask) 进行切片
+        current_attn_mask = self.attn_mask[:seq_len + 1, :seq_len + 1]
+        out = self.transformer_encoder(src=x, mask=current_attn_mask, src_key_padding_mask=None)
+        return out[-1]
 
     @staticmethod
     def generate_square_subsequent_mask(seq_len: int) -> torch.Tensor:
@@ -383,7 +409,8 @@ class TemporalEncoderLayer(nn.Module):
         return self.dropout1(x)
 
     def _ff_block(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.linear2(self.dropout(F.relu_(self.linear1(x))))
+        # x = self.linear2(self.dropout(F.relu_(self.linear1(x))))
+        x = self.linear2(self.dropout(F.relu(self.linear1(x)))) # [修改后]
         return self.dropout2(x)
 
 

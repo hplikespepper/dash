@@ -1,0 +1,27 @@
+============================================================
+DASH-HiVT Evaluation Results
+============================================================
+
+📊 Standard Metrics:
+  minADE: 0.6999 ± 0.6886
+  minFDE: 1.0802 ± 1.5364
+  MR: 0.1097
+
+🔄 Consistency Analysis:
+  Mean Consistency Error: 0.0000 ± 0.0000
+  Temporal Consistency Range: [0.0000, 0.0000]
+
+🛡️ Robustness Analysis:
+  Noise Level 0.05:
+    minADE: 0.8066
+    minFDE: 1.2762
+  Noise Level 0.1:
+    minADE: 0.8940
+    minFDE: 1.4425
+  Noise Level 0.2:
+    minADE: 1.0661
+    minFDE: 1.7782
+  Noise Level 0.3:
+    minADE: 1.2266
+    minFDE: 2.0972
+============================================================

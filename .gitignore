@@ -1,0 +1,14 @@
+# 忽略 Python 编译文件
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+HiVT/dash_eval_res_balanced/
+HiVT/dash_evaluation_results/
+HiVT/results/
+HiVT/results_2/
+HiVT/results_3/
+
+*.png
+
