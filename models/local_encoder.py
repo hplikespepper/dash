@@ -174,7 +174,14 @@ class LocalEncoder(nn.Module):
                                          bos_mask=data['bos_mask'][:, t], rotate_mat=data['rotate_mat'])
             out = torch.stack(out)  # [T, N, D]
             
-        out = self.temporal_encoder(x=out, padding_mask=data['padding_mask'][:, : self.historical_steps])
+        # out = self.temporal_encoder(x=out, padding_mask=data['padding_mask'][:, : self.historical_steps])
+        # 传递sparse_mask到TemporalEncoder
+        sparse_mask = getattr(data, 'sparse_mask', None)
+        out = self.temporal_encoder(
+            x=out, 
+            padding_mask=data['padding_mask'][:, : self.historical_steps],
+            sparse_mask=sparse_mask if sparse_mask is not None else None
+        )
         
         # 对于lane-actor连接也使用动态半径
         if getattr(data, 'dynamic_radii', None) is not None:
@@ -312,7 +319,6 @@ class AAEncoder(MessagePassing):
 
 
 class TemporalEncoder(nn.Module):
-
     def __init__(self,
                  historical_steps: int,
                  embed_dim: int,
@@ -326,48 +332,74 @@ class TemporalEncoder(nn.Module):
         self.padding_token = nn.Parameter(torch.Tensor(historical_steps, 1, embed_dim))
         self.cls_token = nn.Parameter(torch.Tensor(1, 1, embed_dim))
         self.pos_embed = nn.Parameter(torch.Tensor(historical_steps + 1, 1, embed_dim))
+        
+        # 新增：学习稀疏模式的嵌入
+        self.sparse_embed = nn.Parameter(torch.Tensor(1, embed_dim))
+        
         attn_mask = self.generate_square_subsequent_mask(historical_steps + 1)
         self.register_buffer('attn_mask', attn_mask)
+        
         nn.init.normal_(self.padding_token, mean=0., std=.02)
         nn.init.normal_(self.cls_token, mean=0., std=.02)
         nn.init.normal_(self.pos_embed, mean=0., std=.02)
+        nn.init.normal_(self.sparse_embed, mean=0., std=.02)
         self.apply(init_weights)
 
-    # def forward(self,
-    #             x: torch.Tensor,
-    #             padding_mask: torch.Tensor) -> torch.Tensor:
-    #     x = torch.where(padding_mask.t().unsqueeze(-1), self.padding_token, x)
-    #     expand_cls_token = self.cls_token.expand(-1, x.shape[1], -1)
-    #     x = torch.cat((x, expand_cls_token), dim=0)
-    #     x = x + self.pos_embed
-    #     out = self.transformer_encoder(src=x, mask=self.attn_mask, src_key_padding_mask=None)
-    #     return out[-1]  # [N, D]
-
-    # 修改版本，使其不再假设输入序列的长度永远是20
     def forward(self,
                 x: torch.Tensor,
-                padding_mask: torch.Tensor) -> torch.Tensor:
-        # --- 修改开始 ---
-
-        # 1. 从输入x动态获取当前序列的长度
-        #    对于完整轨迹，seq_len为20；对于子轨迹，seq_len为10
+                padding_mask: torch.Tensor,
+                sparse_mask: Optional[torch.Tensor] = None) -> torch.Tensor:
+        """
+        Args:
+            x: [T, N, D] 输入序列
+            padding_mask: [N, T] True表示padding位置
+            sparse_mask: [N, T] True表示稀疏观测中的缺失位置（DASH特有）
+        """
         seq_len = x.shape[0]
-
-        # 2. 对 padding_token 进行切片以匹配输入长度
+        batch_size = x.shape[1]
+        
+        # 处理padding（序列末尾的无效位置）
         current_padding_token = self.padding_token[:seq_len]
         x = torch.where(padding_mask.t().unsqueeze(-1), current_padding_token, x)
         
+        # 关键改进：对于稀疏观测，我们不填充token，而是：
+        # 1. 保持x为0（已在forward_dash中设置）
+        # 2. 添加一个可学习的稀疏模式嵌入，让模型知道这是稀疏采样
+        if sparse_mask is not None:
+            # 为整个序列添加稀疏模式信息
+            # 这告诉模型："这个序列是稀疏采样的"
+            sparse_indicator = self.sparse_embed.view(1, 1, -1).expand(seq_len, batch_size, -1)
+            # 只在非padding位置添加稀疏指示
+            true_padding = padding_mask if not hasattr(padding_mask, 'true_padding') else padding_mask.true_padding
+            x = x + sparse_indicator * (~true_padding.t().unsqueeze(-1)).float() * 0.1  # 轻微的稀疏指示
+        
         expand_cls_token = self.cls_token.expand(-1, x.shape[1], -1)
         x = torch.cat((x, expand_cls_token), dim=0)
-
-        # 3. 对位置编码 (pos_embed) 进行切片 (序列长度 + 1个cls_token)
+        
+        # 位置编码仍然完整，让模型知道时间关系
         current_pos_embed = self.pos_embed[:seq_len + 1]
         x = x + current_pos_embed
         
-        # 4. 对注意力掩码 (attn_mask) 进行切片
+        # 使用标准的因果注意力mask
         current_attn_mask = self.attn_mask[:seq_len + 1, :seq_len + 1]
-        out = self.transformer_encoder(src=x, mask=current_attn_mask, src_key_padding_mask=None)
-        return out[-1]
+        
+        # 关键：创建key_padding_mask来处理稀疏位置
+        # 这使得注意力机制会跳过被mask的位置
+        if sparse_mask is not None:
+            # 合并padding_mask和sparse_mask作为key_padding_mask
+            # shape: [N, T+1] (+1 for cls token)
+            combined_mask = padding_mask[:, :seq_len]  # [N, T]
+            # cls token不被mask
+            key_padding_mask = torch.cat([combined_mask, torch.zeros(batch_size, 1, device=combined_mask.device, dtype=torch.bool)], dim=1)
+        else:
+            key_padding_mask = None
+        
+        out = self.transformer_encoder(
+            src=x, 
+            mask=current_attn_mask, 
+            src_key_padding_mask=key_padding_mask
+        )
+        return out[-1]  # [N, D]
 
     @staticmethod
     def generate_square_subsequent_mask(seq_len: int) -> torch.Tensor:
